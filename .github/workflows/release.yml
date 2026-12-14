@@ -88,6 +88,40 @@ jobs:
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$base/Plugins/Default"
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "${{ env.SRC_DIR }}/Objs"
 
+      - name: rebuild pdfio1.lib with this compiler
+        shell: pwsh
+        run: |
+          # The committed pdfio/lib/windows64/pdfio1.lib was compiled with /GL
+          # (link-time code generation), which only the exact compiler that
+          # built it can link (LNK C1047). Rebuild it from pdfio-master/
+          # (PDFio 1.1.1, the source it was built from) with the project's own
+          # Release|x64 static-library settings. The NuGet zlib packages only
+          # provide headers here; the plugin links the committed zlib.lib.
+          msbuild pdfio-master\pdfio.sln -t:restore -p:RestorePackagesConfig=true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $pins = @{
+            "pdfio-master/packages/zlib_native.1.2.11/zlib_native.1.2.11.nupkg" = "c1849846332108284937b4491df85891b3cf8e235cfdb75662e450be365483c8"
+            "pdfio-master/packages/zlib_native.redist.1.2.11/zlib_native.redist.1.2.11.nupkg" = "90637bcdefd269834e1e70dc00ccd96502ad245efb568d5537ff4e350e0eb224"
+          }
+          foreach ($pin in $pins.GetEnumerator()) {
+            $hash = (Get-FileHash -Algorithm SHA256 $pin.Key).Hash.ToLowerInvariant()
+            if ($hash -ne $pin.Value) {
+              Write-Error "$($pin.Key): sha256 $hash, expected $($pin.Value)"
+              exit 1
+            }
+          }
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "pdfio-master/x64"
+          msbuild pdfio-master\pdfio.sln -t:pdfio1 /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /m
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $lib = @(Get-ChildItem -Path "pdfio-master/x64" -Recurse -Filter "pdfio1.lib")
+          if ($lib.Count -ne 1) {
+            $lib | ForEach-Object { Write-Host $_.FullName }
+            Write-Error "expected exactly one rebuilt pdfio1.lib, found $($lib.Count)"
+            exit 1
+          }
+          Copy-Item $lib[0].FullName "${{ env.SRC_DIR }}/lib/windows64/pdfio1.lib" -Force
+          Get-FileHash -Algorithm SHA256 "${{ env.SRC_DIR }}/lib/windows64/pdfio1.lib"
+
       - name: build x64
         shell: cmd
         run: |
